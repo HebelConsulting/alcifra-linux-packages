@@ -1,7 +1,7 @@
 name: apass
 arch: amd64
 platform: linux
-version: "${VERSION}"
+version: "@@VERSION@@"
 section: utils
 priority: optional
 maintainer: Florian Hebel <fhebel@users.noreply.github.com>
@@ -11,11 +11,11 @@ license: Apache-2.0
 description: |
   Password-store CLI for an Alcifra installation.
 contents:
-  - src: "${APASS_BIN}"
+  - src: "@@APASS_BIN@@"
     dst: /usr/bin/apass
     file_info:
       mode: 0755
-  - src: "${ROOT}/LICENSE"
+  - src: "@@ROOT@@/LICENSE"
     dst: /usr/share/doc/apass/LICENSE
     file_info:
       mode: 0644

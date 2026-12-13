@@ -88,7 +88,7 @@ nfpm_tar="nfpm_${nfpm_version#v}_Linux_x86_64.tar.gz"
   cd "$WORK"
   curl -fsSL --max-time 120 "https://github.com/goreleaser/nfpm/releases/download/$nfpm_version/$nfpm_tar" -o "$nfpm_tar"
   curl -fsSL --max-time 120 "https://github.com/goreleaser/nfpm/releases/download/$nfpm_version/checksums.txt" -o checksums.txt
-  grep -F " $nfpm_tar" checksums.txt | awk '{print $1"  '"$nfpm_tar"'"}' | sha256sum -c - >/dev/null \
+  awk -v f="$nfpm_tar" '$2 == f {print $1"  "f}' checksums.txt | sha256sum -c - >/dev/null \
     || die "the nfpm download failed its checksum"
   tar -xzf "$nfpm_tar" nfpm
 )
@@ -96,20 +96,33 @@ NFPM="$WORK/nfpm"
 
 # ---------------------------------------------------------------- build
 build_release() {  # $1 tag
-  local tag="$1" v="${tag#v}" stage="$WORK/$v"
+  local tag="$1"
+  local v="${tag#v}"
+  local stage="$WORK/$v"
   say "Building packages for $tag"
 
-  extract "$(fetch_asset "$tag" "Alcifra-$v-linux-x64.tar.gz")" "$stage/desktop"
-  extract "$(fetch_asset "$tag" "alcifra-$v-linux-x64.tar.gz")" "$stage/alcifra"
-  extract "$(fetch_asset "$tag" "apass-$v-linux-x64.tar.gz")" "$stage/apass"
+  # Assign first: a command substitution's failure inside another command's arguments does NOT abort under
+  # set -e (only an assignment's does), and the run would continue with an empty path.
+  local desktop_tar alcifra_tar apass_tar
+  desktop_tar="$(fetch_asset "$tag" "Alcifra-$v-linux-x64.tar.gz")"
+  alcifra_tar="$(fetch_asset "$tag" "alcifra-tool-$v-linux-x64.tar.gz")"
+  apass_tar="$(fetch_asset "$tag" "apass-tool-$v-linux-x64.tar.gz")"
+  extract "$desktop_tar" "$stage/desktop"
+  extract "$alcifra_tar" "$stage/alcifra"
+  extract "$apass_tar" "$stage/apass"
   [ -x "$stage/alcifra/alcifra" ] || die "the alcifra tarball of $tag carries no alcifra binary"
   [ -x "$stage/apass/apass" ] || die "the apass tarball of $tag carries no apass binary"
-  [ -x "$stage/desktop/Alcifra.DesktopClient" ] || die "the desktop tarball of $tag carries no binary"
+
+  # The desktop tarball nests its payload under Alcifra-<version>-linux-x64/ (scripts/package-windows-linux.sh
+  # stages a directory); find the binary rather than assume a layout.
+  local desktop_bin desktop_root entry=""
+  desktop_bin="$(find "$stage/desktop" -maxdepth 2 -type f -name Alcifra.DesktopClient -print -quit)"
+  [ -n "$desktop_bin" ] && [ -x "$desktop_bin" ] || die "the desktop tarball of $tag carries no binary"
+  desktop_root="$(dirname "$desktop_bin")"
 
   # The tarball's desktop entry carries a placeholder Exec (its install.sh rewrites it); the package's is the
   # /usr/bin wrapper below.
-  local entry=""
-  for candidate in "$stage/desktop"/share/applications/*.desktop; do
+  for candidate in "$desktop_root"/share/applications/*.desktop; do
     [ -f "$candidate" ] || continue
     entry="$stage/alcifra.desktop"
     sed -e 's|^Exec=.*|Exec=alcifra-desktop|' -e '/^TryExec=/d' "$candidate" > "$entry"
@@ -117,19 +130,27 @@ build_release() {  # $1 tag
   done
   [ -n "$entry" ] || die "the desktop tarball of $tag carries no .desktop entry"
 
-  export VERSION="$v"
-  export ALCIFRA_BIN="$stage/alcifra/alcifra"
-  export APASS_BIN="$stage/apass/apass"
-  export DESKTOP_BIN="$stage/desktop/Alcifra.DesktopClient"
-  export DESKTOP_ENTRY="$entry"
-  export ICON_DIR="$stage/desktop/share/icons/hicolor"
+  # nfpm expands no environment variables in content paths (it treats ${VAR} as a literal glob), so the configs
+  # are RENDERED first, exactly like the tap templates.
+  local render="$WORK/nfpm-$v"
+  mkdir -p "$render"
+  for pkg in alcifra apass alcifra-desktop; do
+    sed -e "s|@@VERSION@@|$v|g" \
+        -e "s|@@ALCIFRA_BIN@@|$stage/alcifra/alcifra|g" \
+        -e "s|@@APASS_BIN@@|$stage/apass/apass|g" \
+        -e "s|@@DESKTOP_BIN@@|$desktop_bin|g" \
+        -e "s|@@DESKTOP_ENTRY@@|$entry|g" \
+        -e "s|@@ICON_DIR@@|$desktop_root/share/icons/hicolor|g" \
+        -e "s|@@ROOT@@|$ROOT|g" \
+        "$ROOT/packaging/nfpm/$pkg.yaml" > "$render/$pkg.yaml"
+  done
 
   for spec in "alcifra:rpm:$PUBLIC/rpm/el9/x86_64" "alcifra:deb:$PUBLIC/deb/pool/main/a/alcifra" \
               "apass:rpm:$PUBLIC/rpm/el9/x86_64" "apass:deb:$PUBLIC/deb/pool/main/a/apass" \
               "alcifra-desktop:rpm:$PUBLIC/rpm/el9/x86_64" "alcifra-desktop:deb:$PUBLIC/deb/pool/main/a/alcifra-desktop"; do
     pkg="${spec%%:*}"; rest="${spec#*:}"; target="${rest%%:*}"; out="${rest#*:}"
     mkdir -p "$out"
-    "$NFPM" package --config "$ROOT/packaging/nfpm/$pkg.yaml" --packager "$target" --target "$out"
+    "$NFPM" package --config "$render/$pkg.yaml" --packager "$target" --target "$out"
   done
 }
 
@@ -140,8 +161,12 @@ done
 # ---------------------------------------------------------------- sign the rpm packages, then the metadata
 say "Signing rpm packages"
 export GPG_TTY=/dev/null
+# rpm's built-in default is /usr/bin/gpg2, which Debian does not have (it ships gpg only) — name the binary
+# that is actually on PATH.
+GPG_BIN="$(command -v gpg)"
 for rpm in "$PUBLIC"/rpm/el9/x86_64/*.rpm; do
   rpmsign --addsign \
+    --define "__gpg $GPG_BIN" \
     --define "_gpg_name $GPG_KEY_FINGERPRINT" \
     --define "__gpg_sign_cmd %{__gpg} gpg --batch --no-verbose --no-armor --pinentry-mode loopback --passphrase '' --no-secmem-warning -u %{_gpg_name} --detach-sign --output %{__signature_filename} %{__plaintext_filename}" \
     "$rpm" >/dev/null
@@ -208,15 +233,16 @@ now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 # ---------------------------------------------------------------- the tap
 say "Bumping the tap"
 render_tap() {  # $1 tag — downloads what the formulae name and writes them into the tap clone
-  local tag="$1" v="${tag#v}"
+  local tag="$1"
+  local v="${tag#v}"
   local osx_arm osx_x64 linux_x64 dmg_arm dmg_x64
-  osx_arm="$(sha "$(fetch_asset "$tag" "alcifra-$v-osx-arm64.tar.gz")")"
-  osx_x64="$(sha "$(fetch_asset "$tag" "alcifra-$v-osx-x64.tar.gz")")"
-  linux_x64="$(sha "$(fetch_asset "$tag" "alcifra-$v-linux-x64.tar.gz")")"
+  osx_arm="$(sha "$(fetch_asset "$tag" "alcifra-tool-$v-osx-arm64.tar.gz")")"
+  osx_x64="$(sha "$(fetch_asset "$tag" "alcifra-tool-$v-osx-x64.tar.gz")")"
+  linux_x64="$(sha "$(fetch_asset "$tag" "alcifra-tool-$v-linux-x64.tar.gz")")"
   local a_osx_arm a_osx_x64 a_linux_x64
-  a_osx_arm="$(sha "$(fetch_asset "$tag" "apass-$v-osx-arm64.tar.gz")")"
-  a_osx_x64="$(sha "$(fetch_asset "$tag" "apass-$v-osx-x64.tar.gz")")"
-  a_linux_x64="$(sha "$(fetch_asset "$tag" "apass-$v-linux-x64.tar.gz")")"
+  a_osx_arm="$(sha "$(fetch_asset "$tag" "apass-tool-$v-osx-arm64.tar.gz")")"
+  a_osx_x64="$(sha "$(fetch_asset "$tag" "apass-tool-$v-osx-x64.tar.gz")")"
+  a_linux_x64="$(sha "$(fetch_asset "$tag" "apass-tool-$v-linux-x64.tar.gz")")"
   dmg_arm="$(sha "$(fetch_asset "$tag" "Alcifra-$v-arm64.dmg")")"
   dmg_x64="$(sha "$(fetch_asset "$tag" "Alcifra-$v-x64.dmg")")"
 

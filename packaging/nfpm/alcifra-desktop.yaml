@@ -1,7 +1,7 @@
 name: alcifra-desktop
 arch: amd64
 platform: linux
-version: "${VERSION}"
+version: "@@VERSION@@"
 section: utils
 priority: optional
 maintainer: Florian Hebel <fhebel@users.noreply.github.com>
@@ -11,26 +11,26 @@ license: Apache-2.0
 description: |
   Desktop client for an Alcifra installation.
 contents:
-  - src: "${DESKTOP_BIN}"
+  - src: "@@DESKTOP_BIN@@"
     dst: /usr/lib/alcifra/Alcifra.DesktopClient
     file_info:
       mode: 0755
   - src: /usr/lib/alcifra/Alcifra.DesktopClient
     dst: /usr/bin/alcifra-desktop
     type: symlink
-  - src: "${DESKTOP_ENTRY}"
+  - src: "@@DESKTOP_ENTRY@@"
     dst: /usr/share/applications/alcifra.desktop
     file_info:
       mode: 0644
-  - src: "${ICON_DIR}/48x48/apps/alcifra.png"
+  - src: "@@ICON_DIR@@/48x48/apps/alcifra.png"
     dst: /usr/share/icons/hicolor/48x48/apps/alcifra.png
-  - src: "${ICON_DIR}/64x64/apps/alcifra.png"
+  - src: "@@ICON_DIR@@/64x64/apps/alcifra.png"
     dst: /usr/share/icons/hicolor/64x64/apps/alcifra.png
-  - src: "${ICON_DIR}/128x128/apps/alcifra.png"
+  - src: "@@ICON_DIR@@/128x128/apps/alcifra.png"
     dst: /usr/share/icons/hicolor/128x128/apps/alcifra.png
-  - src: "${ICON_DIR}/256x256/apps/alcifra.png"
+  - src: "@@ICON_DIR@@/256x256/apps/alcifra.png"
     dst: /usr/share/icons/hicolor/256x256/apps/alcifra.png
-  - src: "${ROOT}/LICENSE"
+  - src: "@@ROOT@@/LICENSE"
     dst: /usr/share/doc/alcifra-desktop/LICENSE
     file_info:
       mode: 0644

@@ -7,16 +7,16 @@ class Alcifra < Formula
 
   on_macos do
     if Hardware::CPU.arm?
-      url "https://github.com/HebelConsulting/Alcifra/releases/download/v@@VERSION@@/alcifra-@@VERSION@@-osx-arm64.tar.gz"
+      url "https://github.com/HebelConsulting/Alcifra/releases/download/v@@VERSION@@/alcifra-tool-@@VERSION@@-osx-arm64.tar.gz"
       sha256 "@@SHA_OSX_ARM64@@"
     else
-      url "https://github.com/HebelConsulting/Alcifra/releases/download/v@@VERSION@@/alcifra-@@VERSION@@-osx-x64.tar.gz"
+      url "https://github.com/HebelConsulting/Alcifra/releases/download/v@@VERSION@@/alcifra-tool-@@VERSION@@-osx-x64.tar.gz"
       sha256 "@@SHA_OSX_X64@@"
     end
   end
 
   on_linux do
-    url "https://github.com/HebelConsulting/Alcifra/releases/download/v@@VERSION@@/alcifra-@@VERSION@@-linux-x64.tar.gz"
+    url "https://github.com/HebelConsulting/Alcifra/releases/download/v@@VERSION@@/alcifra-tool-@@VERSION@@-linux-x64.tar.gz"
     sha256 "@@SHA_LINUX_X64@@"
   end
 

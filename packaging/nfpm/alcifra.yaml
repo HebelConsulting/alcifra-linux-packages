@@ -1,8 +1,9 @@
-# nfpm expands ${VAR} from the environment (scripts/publish.sh sets them).
+# Rendered by scripts/publish.sh (@@TOKENS@@) into work/ before nfpm reads it — edit the template, never a
+# rendered copy. nfpm expands no environment variables in content paths.
 name: alcifra
 arch: amd64
 platform: linux
-version: "${VERSION}"
+version: "@@VERSION@@"
 section: utils
 priority: optional
 maintainer: Florian Hebel <fhebel@users.noreply.github.com>
@@ -12,11 +13,11 @@ license: Apache-2.0
 description: |
   Administrative CLI for an Alcifra installation.
 contents:
-  - src: "${ALCIFRA_BIN}"
+  - src: "@@ALCIFRA_BIN@@"
     dst: /usr/bin/alcifra
     file_info:
       mode: 0755
-  - src: "${ROOT}/LICENSE"
+  - src: "@@ROOT@@/LICENSE"
     dst: /usr/share/doc/alcifra/LICENSE
     file_info:
       mode: 0644
