@@ -1,0 +1,86 @@
+# Publishes the signed rpm/apt repositories to GitHub Pages and bumps the Homebrew tap (ADR 1166).
+#
+# PULL, NEVER PUSHED TO: this workflow reads the public mirror's tags and compares them with the manifest its own
+# site last served — so it needs no cross-repository trigger token, a skipped or failed run heals on the next
+# tick, and the newest release is picked up within two hours of its tag. Run it by hand for an immediate publish
+# or a backfill.
+#
+# TWO SECRETS, ONE KEY: GPG_PRIVATE_KEY signs the rpm packages and the apt/rpm metadata; TAP_PUSH_TOKEN (fine-
+# grained, Contents: write on the tap repository only) pushes the formula bump. Both are materialized from the
+# CI/CD store (ADR 1140) — see the AlcifraPrivate repository's docs/deploy/packages.md.
+name: Publish packages
+
+on:
+  schedule:
+    - cron: "23 */2 * * *" # every two hours; a release is served within two hours without anyone acting
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # createrepo_c: rpm metadata; rpm: rpmsign; apt-utils: apt-ftparchive; jq: the served manifest.
+      - name: Install the packaging tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq createrepo-c rpm apt-utils jq
+
+      - name: Import the signing key
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          [ -n "$GPG_PRIVATE_KEY" ] \
+            || { echo "::error::GPG_PRIVATE_KEY is not set — seal it in the CI/CD store (Alcifra/GpgPackages) and apply it to this repository."; exit 1; }
+          mkdir -p ~/.gnupg
+          chmod 700 ~/.gnupg
+          printf '%s' "$GPG_PRIVATE_KEY" | gpg --batch --import
+          gpg --batch --list-secret-keys --with-colons | awk -F: '/^fpr:/{print "key " $10; exit}'
+
+      - name: Publish
+        env:
+          GPG_KEY_FINGERPRINT: ${{ vars.GPG_KEY_FINGERPRINT }}
+          TAP_PUSH_TOKEN: ${{ secrets.TAP_PUSH_TOKEN }}
+          MIRROR: HebelConsulting/Alcifra
+          TAP_REPO: HebelConsulting/homebrew-alcifra
+          PAGES_URL: https://hebelconsulting.github.io/alcifra-linux-packages
+        run: |
+          set -euo pipefail
+          [ -n "$GPG_KEY_FINGERPRINT" ] \
+            || { echo "::error::GPG_KEY_FINGERPRINT is not set — it is a variable of this repository (CI/CD store entry Alcifra/GpgPackages)."; exit 1; }
+          [ -n "$TAP_PUSH_TOKEN" ] \
+            || { echo "::error::TAP_PUSH_TOKEN is not set — a fine-grained token with Contents: write on the tap repository."; exit 1; }
+          scripts/publish.sh
+
+      - name: Note whether there was anything to publish
+        id: state
+        run: |
+          set -euo pipefail
+          if [ -f .publish-skip ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; echo "Nothing new to publish."; fi
+
+      - name: Upload the site
+        if: ${{ steps.state.outputs.skip != 'true' }}
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
+        with:
+          path: public
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        if: ${{ steps.state.outputs.skip != 'true' }}
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4

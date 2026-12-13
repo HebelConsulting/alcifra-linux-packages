@@ -1,0 +1,27 @@
+# nfpm expands ${VAR} from the environment (scripts/publish.sh sets them).
+name: alcifra
+arch: amd64
+platform: linux
+version: "${VERSION}"
+section: utils
+priority: optional
+maintainer: Florian Hebel <fhebel@users.noreply.github.com>
+vendor: Alcifra
+homepage: https://alcifra.dev
+license: Apache-2.0
+description: |
+  Administrative CLI for an Alcifra installation.
+contents:
+  - src: "${ALCIFRA_BIN}"
+    dst: /usr/bin/alcifra
+    file_info:
+      mode: 0755
+  - src: "${ROOT}/LICENSE"
+    dst: /usr/share/doc/alcifra/LICENSE
+    file_info:
+      mode: 0644
+overrides:
+  rpm:
+    depends: [libicu]
+  deb:
+    depends: ["libicu76 | libicu74 | libicu72 | libicu70 | libicu"]

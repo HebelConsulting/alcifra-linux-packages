@@ -1,0 +1,251 @@
+#!/bin/bash
+# Publishes the signed rpm/apt repositories and bumps the Homebrew tap (ADR 1166, AlcifraPrivate repo).
+#
+# Serves the CURRENT and the PREVIOUS release, rebuilt each run from their release assets — pruning is a
+# property of the build, and a failed run heals on the next tick. The workflow supplies GPG_KEY_FINGERPRINT,
+# TAP_PUSH_TOKEN, MIRROR, TAP_REPO and PAGES_URL, and imports the signing key before this script runs.
+#
+# Tree written under public/:
+#   rpm/el9/x86_64/*.rpm + repodata/ (repomd.xml.asc signs the metadata: repo_gpgcheck=1)
+#   deb/pool/main/*.deb + dists/stable/ (Release, Release.gpg, InRelease)
+#   keys/alcifra-packages.asc, alcifra.repo, alcifra.list, manifest.json
+# A run that found nothing to do writes .publish-skip and exits 0; the workflow then deploys nothing.
+set -euo pipefail
+
+: "${GPG_KEY_FINGERPRINT:?GPG_KEY_FINGERPRINT is not set}"
+MIRROR="${MIRROR:-HebelConsulting/Alcifra}"
+TAP_REPO="${TAP_REPO:-HebelConsulting/homebrew-alcifra}"
+PAGES_URL="${PAGES_URL:-https://hebelconsulting.github.io/alcifra-linux-packages}"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+WORK="$ROOT/work"
+PUBLIC="$ROOT/public"
+rm -rf "$WORK" "$PUBLIC" "$ROOT/.publish-skip"
+mkdir -p "$WORK" "$PUBLIC/rpm/el9/x86_64" "$PUBLIC/deb/pool/main" "$PUBLIC/keys"
+
+say() { echo "==> $*"; }
+die() { echo "::error::$*" >&2; exit 1; }
+
+# ---------------------------------------------------------------- which releases
+say "Reading the mirror's tags"
+mapfile -t tags < <(git ls-remote --tags --refs "https://github.com/$MIRROR" 'v*' \
+  | awk '{print $2}' | sed 's#refs/tags/##' | grep -E '^v[0-9]+(\.[0-9]+){2}$' | sort -V)
+[ "${#tags[@]}" -ge 1 ] || die "no release tags found on $MIRROR"
+current="${tags[-1]}"
+previous=""
+if [ "${#tags[@]}" -ge 2 ]; then previous="${tags[-2]}"; fi
+say "current=$current previous=${previous:-none}"
+
+# ---------------------------------------------------------------- what the site already serves
+served_file="$WORK/manifest.served.json"
+served_tags=""
+if curl -fsSL --max-time 30 "$PAGES_URL/manifest.json" -o "$served_file" 2>/dev/null; then
+  served_tags=$(jq -r '.versions[].tag' "$served_file" 2>/dev/null || true)
+fi
+
+tap_version() {
+  curl -fsSL --max-time 30 "https://raw.githubusercontent.com/$TAP_REPO/main/Formula/alcifra.rb" 2>/dev/null \
+    | sed -n 's/^  version "\(.*\)"$/\1/p' | head -1 || true
+}
+
+wanted=("$current")
+if [ -n "$previous" ]; then wanted+=("$previous"); fi
+
+need_build=false
+for tag in "${wanted[@]}"; do
+  grep -qxF "$tag" <<< "$served_tags" || need_build=true
+done
+
+if ! $need_build && [ "$(tap_version)" = "${current#v}" ]; then
+  say "Nothing to publish: the site serves ${wanted[*]} and the tap is at ${current#v}"
+  touch "$ROOT/.publish-skip"
+  exit 0
+fi
+
+# ---------------------------------------------------------------- assets
+fetch_asset() {  # $1 tag, $2 asset name — echoes the local path
+  local tag="$1" asset="$2" dir="$WORK/assets/$1"
+  mkdir -p "$dir"
+  [ -f "$dir/$asset" ] \
+    || curl -fsSL --retry 3 --max-time 300 "https://github.com/$MIRROR/releases/download/$tag/$asset" \
+         -o "$dir/$asset" \
+    || die "$tag has no asset $asset — backfill the release first: gh workflow run distribution-publish.yml --ref $tag"
+  printf '%s\n' "$dir/$asset"
+}
+
+extract() { mkdir -p "$2" && tar -xzf "$1" -C "$2"; }
+sha() { sha256sum "$1" | awk '{print $1}'; }
+
+# ---------------------------------------------------------------- nfpm
+say "Installing nfpm"
+nfpm_version="v2.49.2"
+nfpm_tar="nfpm_${nfpm_version#v}_Linux_x86_64.tar.gz"
+(
+  cd "$WORK"
+  curl -fsSL --max-time 120 "https://github.com/goreleaser/nfpm/releases/download/$nfpm_version/$nfpm_tar" -o "$nfpm_tar"
+  curl -fsSL --max-time 120 "https://github.com/goreleaser/nfpm/releases/download/$nfpm_version/checksums.txt" -o checksums.txt
+  grep -F " $nfpm_tar" checksums.txt | awk '{print $1"  '"$nfpm_tar"'"}' | sha256sum -c - >/dev/null \
+    || die "the nfpm download failed its checksum"
+  tar -xzf "$nfpm_tar" nfpm
+)
+NFPM="$WORK/nfpm"
+
+# ---------------------------------------------------------------- build
+build_release() {  # $1 tag
+  local tag="$1" v="${tag#v}" stage="$WORK/$v"
+  say "Building packages for $tag"
+
+  extract "$(fetch_asset "$tag" "Alcifra-$v-linux-x64.tar.gz")" "$stage/desktop"
+  extract "$(fetch_asset "$tag" "alcifra-$v-linux-x64.tar.gz")" "$stage/alcifra"
+  extract "$(fetch_asset "$tag" "apass-$v-linux-x64.tar.gz")" "$stage/apass"
+  [ -x "$stage/alcifra/alcifra" ] || die "the alcifra tarball of $tag carries no alcifra binary"
+  [ -x "$stage/apass/apass" ] || die "the apass tarball of $tag carries no apass binary"
+  [ -x "$stage/desktop/Alcifra.DesktopClient" ] || die "the desktop tarball of $tag carries no binary"
+
+  # The tarball's desktop entry carries a placeholder Exec (its install.sh rewrites it); the package's is the
+  # /usr/bin wrapper below.
+  local entry=""
+  for candidate in "$stage/desktop"/share/applications/*.desktop; do
+    [ -f "$candidate" ] || continue
+    entry="$stage/alcifra.desktop"
+    sed -e 's|^Exec=.*|Exec=alcifra-desktop|' -e '/^TryExec=/d' "$candidate" > "$entry"
+    break
+  done
+  [ -n "$entry" ] || die "the desktop tarball of $tag carries no .desktop entry"
+
+  export VERSION="$v"
+  export ALCIFRA_BIN="$stage/alcifra/alcifra"
+  export APASS_BIN="$stage/apass/apass"
+  export DESKTOP_BIN="$stage/desktop/Alcifra.DesktopClient"
+  export DESKTOP_ENTRY="$entry"
+  export ICON_DIR="$stage/desktop/share/icons/hicolor"
+
+  for spec in "alcifra:rpm:$PUBLIC/rpm/el9/x86_64" "alcifra:deb:$PUBLIC/deb/pool/main/a/alcifra" \
+              "apass:rpm:$PUBLIC/rpm/el9/x86_64" "apass:deb:$PUBLIC/deb/pool/main/a/apass" \
+              "alcifra-desktop:rpm:$PUBLIC/rpm/el9/x86_64" "alcifra-desktop:deb:$PUBLIC/deb/pool/main/a/alcifra-desktop"; do
+    pkg="${spec%%:*}"; rest="${spec#*:}"; target="${rest%%:*}"; out="${rest#*:}"
+    mkdir -p "$out"
+    "$NFPM" package --config "$ROOT/packaging/nfpm/$pkg.yaml" --packager "$target" --target "$out"
+  done
+}
+
+for tag in "${wanted[@]}"; do
+  if $need_build; then build_release "$tag"; fi
+done
+
+# ---------------------------------------------------------------- sign the rpm packages, then the metadata
+say "Signing rpm packages"
+export GPG_TTY=/dev/null
+for rpm in "$PUBLIC"/rpm/el9/x86_64/*.rpm; do
+  rpmsign --addsign \
+    --define "_gpg_name $GPG_KEY_FINGERPRINT" \
+    --define "__gpg_sign_cmd %{__gpg} gpg --batch --no-verbose --no-armor --pinentry-mode loopback --passphrase '' --no-secmem-warning -u %{_gpg_name} --detach-sign --output %{__signature_filename} %{__plaintext_filename}" \
+    "$rpm" >/dev/null
+done
+
+say "Building the rpm metadata (signed)"
+createrepo_c --quiet "$PUBLIC/rpm/el9/x86_64"
+gpg --batch --yes --armor --detach-sign -u "$GPG_KEY_FINGERPRINT" "$PUBLIC/rpm/el9/x86_64/repodata/repomd.xml"
+
+say "Building the apt metadata (signed)"
+cd "$PUBLIC/deb"
+mkdir -p dists/stable/main/binary-amd64
+apt-ftparchive packages pool > dists/stable/main/binary-amd64/Packages
+gzip -9nkf dists/stable/main/binary-amd64/Packages
+apt-ftparchive \
+  -o APT::FTPArchive::Release::Origin=Alcifra \
+  -o APT::FTPArchive::Release::Label=Alcifra \
+  -o APT::FTPArchive::Release::Suite=stable \
+  -o APT::FTPArchive::Release::Codename=stable \
+  -o APT::FTPArchive::Release::Components=main \
+  -o APT::FTPArchive::Release::Architectures=amd64 \
+  release dists/stable > dists/stable/Release
+gpg --batch --yes -u "$GPG_KEY_FINGERPRINT" -o dists/stable/InRelease --clearsign dists/stable/Release
+gpg --batch --yes -u "$GPG_KEY_FINGERPRINT" -o dists/stable/Release.gpg -abs dists/stable/Release
+cd "$ROOT"
+
+# ---------------------------------------------------------------- key, repo files, manifest
+say "Writing keys and repository definitions"
+gpg --batch --armor --export "$GPG_KEY_FINGERPRINT" > "$PUBLIC/keys/alcifra-packages.asc"
+touch "$PUBLIC/.nojekyll"
+
+cat > "$PUBLIC/alcifra.repo" <<REPO
+[alcifra]
+name=Alcifra packages
+baseurl=$PAGES_URL/rpm/el9/\$basearch
+enabled=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=$PAGES_URL/keys/alcifra-packages.asc
+REPO
+
+cat > "$PUBLIC/alcifra.list" <<LIST
+deb [signed-by=/etc/apt/keyrings/alcifra-packages.asc] $PAGES_URL/deb stable main
+LIST
+
+# The manifest keeps each already-served version's original publishedAt: a rebuild is not a new publication.
+now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+{
+  printf '{\n  "generatedAt": "%s",\n  "versions": [\n' "$now"
+  first=1
+  for tag in "${wanted[@]}"; do
+    published="$now"
+    if [ -f "$served_file" ]; then
+      old=$(jq -r --arg t "$tag" '.versions[] | select(.tag == $t) | .publishedAt' "$served_file" 2>/dev/null | head -1)
+      [ -n "$old" ] && published="$old"
+    fi
+    [ "$first" = 1 ] || printf ',\n'
+    first=0
+    printf '    { "tag": "%s", "version": "%s", "publishedAt": "%s" }' "$tag" "${tag#v}" "$published"
+  done
+  printf '\n  ]\n}\n'
+} > "$PUBLIC/manifest.json"
+
+# ---------------------------------------------------------------- the tap
+say "Bumping the tap"
+render_tap() {  # $1 tag — downloads what the formulae name and writes them into the tap clone
+  local tag="$1" v="${tag#v}"
+  local osx_arm osx_x64 linux_x64 dmg_arm dmg_x64
+  osx_arm="$(sha "$(fetch_asset "$tag" "alcifra-$v-osx-arm64.tar.gz")")"
+  osx_x64="$(sha "$(fetch_asset "$tag" "alcifra-$v-osx-x64.tar.gz")")"
+  linux_x64="$(sha "$(fetch_asset "$tag" "alcifra-$v-linux-x64.tar.gz")")"
+  local a_osx_arm a_osx_x64 a_linux_x64
+  a_osx_arm="$(sha "$(fetch_asset "$tag" "apass-$v-osx-arm64.tar.gz")")"
+  a_osx_x64="$(sha "$(fetch_asset "$tag" "apass-$v-osx-x64.tar.gz")")"
+  a_linux_x64="$(sha "$(fetch_asset "$tag" "apass-$v-linux-x64.tar.gz")")"
+  dmg_arm="$(sha "$(fetch_asset "$tag" "Alcifra-$v-arm64.dmg")")"
+  dmg_x64="$(sha "$(fetch_asset "$tag" "Alcifra-$v-x64.dmg")")"
+
+  sed -e "s/@@VERSION@@/$v/g" -e "s/@@SHA_OSX_ARM64@@/$osx_arm/g" -e "s/@@SHA_OSX_X64@@/$osx_x64/g" \
+      -e "s/@@SHA_LINUX_X64@@/$linux_x64/g" \
+      "$ROOT/packaging/tap/alcifra.rb.tpl" > "$WORK/tap/Formula/alcifra.rb"
+  sed -e "s/@@VERSION@@/$v/g" -e "s/@@SHA_OSX_ARM64@@/$a_osx_arm/g" -e "s/@@SHA_OSX_X64@@/$a_osx_x64/g" \
+      -e "s/@@SHA_LINUX_X64@@/$a_linux_x64/g" \
+      "$ROOT/packaging/tap/apass.rb.tpl" > "$WORK/tap/Formula/apass.rb"
+  sed -e "s/@@VERSION@@/$v/g" -e "s/@@SHA_DMG_ARM64@@/$dmg_arm/g" -e "s/@@SHA_DMG_X64@@/$dmg_x64/g" \
+      "$ROOT/packaging/tap/alcifra-desktop.rb.tpl" > "$WORK/tap/Casks/alcifra-desktop.rb"
+}
+
+mkdir -p "$WORK/tap/Formula" "$WORK/tap/Casks"
+render_tap "$current"
+(
+  cd "$WORK/tap"
+  git init -q -b main
+  git remote add origin "https://x-access-token:$TAP_PUSH_TOKEN@github.com/$TAP_REPO.git"
+  git fetch -q --depth 1 origin main
+  git reset -q --mixed FETCH_HEAD   # compare against what the tap carries without checking it out over ours
+  keep=""
+  for f in Formula/alcifra.rb Formula/apass.rb Casks/alcifra-desktop.rb; do
+    if git show "FETCH_HEAD:$f" 2>/dev/null | cmp -s - "$f"; then :; else keep="$keep $f"; fi
+  done
+  if [ -z "$keep" ]; then
+    say "The tap already names ${current#v}"
+  else
+    git add -A
+    git -c user.name="Florian Hebel" -c user.email="fhebel@users.noreply.github.com" \
+        commit -q -m "alcifra ${current#v}"
+    git push -q origin HEAD:main
+    say "The tap now names ${current#v} (updated:$keep)"
+  fi
+)
+
+say "Published ${wanted[*]}"
