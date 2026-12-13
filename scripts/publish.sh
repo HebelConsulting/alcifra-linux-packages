@@ -168,7 +168,7 @@ for rpm in "$PUBLIC"/rpm/el9/x86_64/*.rpm; do
   rpmsign --addsign \
     --define "__gpg $GPG_BIN" \
     --define "_gpg_name $GPG_KEY_FINGERPRINT" \
-    --define "__gpg_sign_cmd %{__gpg} gpg --batch --no-verbose --no-armor --pinentry-mode loopback --passphrase '' --no-secmem-warning -u %{_gpg_name} --detach-sign --output %{__signature_filename} %{__plaintext_filename}" \
+    --define "__gpg_sign_cmd %{__gpg} --batch --no-armor --pinentry-mode loopback --passphrase '' --no-secmem-warning -u %{_gpg_name} --detach-sign --output %{__signature_filename} %{__plaintext_filename}" \
     "$rpm" >/dev/null
 done
 
