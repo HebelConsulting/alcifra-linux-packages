@@ -237,13 +237,17 @@ now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 # The site's front door. Everything under it already worked without one (Pages answers index.html at the root
 # and 404s otherwise), but a repository URL a person may open should say what it is.
 fingerprint_display=$(printf '%s' "$GPG_KEY_FINGERPRINT" | sed 's/\(....\)/\1 /g' | sed 's/ $//')
-version_rows=""
+# The rows go in through sed's read-file form: a multi-line value in an s||| replacement is an unterminated
+# command (first forced deploy).
+rows_file="$WORK/version-rows.html"
+: > "$rows_file"
 while IFS=$'\t' read -r v published; do
-  version_rows+="  <tr><td>${v}</td><td>${published}</td></tr>"$'\n'
+  printf '  <tr><td>%s</td><td>%s</td></tr>\n' "$v" "$published" >> "$rows_file"
 done < <(jq -r '.versions[] | [.version, .publishedAt] | @tsv' "$PUBLIC/manifest.json")
 sed -e "s|@@BASE@@|$PAGES_URL|g" \
     -e "s|@@FINGERPRINT@@|$fingerprint_display|g" \
-    -e "s|@@VERSION_ROWS@@|$version_rows|" \
+    -e "/@@VERSION_ROWS@@/r $rows_file" \
+    -e "/@@VERSION_ROWS@@/d" \
     "$ROOT/packaging/index.html.tpl" > "$PUBLIC/index.html"
 
 # ---------------------------------------------------------------- the tap
