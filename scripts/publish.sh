@@ -282,6 +282,7 @@ if [ -z "${TAP_PUSH_TOKEN:-}" ]; then
   say "::warning::TAP_PUSH_TOKEN is empty — the tap was rendered but NOT pushed (rehearsal)"
 else
 (
+  mkdir -p "$WORK/tap"
   cd "$WORK/tap"
   git init -q -b main
   git remote add origin "https://x-access-token:$TAP_PUSH_TOKEN@github.com/$TAP_REPO.git"
