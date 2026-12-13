@@ -50,7 +50,7 @@ if curl -fsSL --max-time 30 "$PAGES_URL/manifest.json" -o "$served_file" 2>/dev/
 fi
 
 tap_version() {
-  curl -fsSL --max-time 30 "https://raw.githubusercontent.com/$TAP_REPO/main/Formula/alcifra.rb" 2>/dev/null \
+  curl -fsSL --max-time 30 "https://raw.githubusercontent.com/$TAP_REPO/main/Formula/alcifra-cli.rb" 2>/dev/null \
     | sed -n 's/^  version "\(.*\)"$/\1/p' | head -1 || true
 }
 
@@ -62,7 +62,7 @@ for tag in "${wanted[@]}"; do
   grep -qxF "$tag" <<< "$served_tags" || need_build=true
 done
 
-if [ "${FORCE_PUBLISH:-0}" != "1" ] && ! $need_build && [ "$(tap_version)" = "${current#v}" ]; then
+if [ "${FORCE_PUBLISH:-false}" != "true" ] && ! $need_build && [ "$(tap_version)" = "${current#v}" ]; then
   say "Nothing to publish: the site serves ${wanted[*]} and the tap is at ${current#v}"
   touch "$ROOT/.publish-skip"
   exit 0
@@ -157,7 +157,9 @@ build_release() {  # $1 tag
 }
 
 for tag in "${wanted[@]}"; do
-  if $need_build; then build_release "$tag"; fi
+  # A FORCED run rebuilds the packages even when the versions are already served: the force exists for template
+  # changes, and deploying a site whose packages were not rebuilt would ship an empty repository.
+  if $need_build || [ "${FORCE_PUBLISH:-false}" = "true" ]; then build_release "$tag"; fi
 done
 
 # ---------------------------------------------------------------- sign the rpm packages, then the metadata
@@ -262,7 +264,7 @@ render_tap() {  # $1 tag — downloads what the formulae name and writes them in
 
   sed -e "s/@@VERSION@@/$v/g" -e "s/@@SHA_OSX_ARM64@@/$osx_arm/g" -e "s/@@SHA_OSX_X64@@/$osx_x64/g" \
       -e "s/@@SHA_LINUX_X64@@/$linux_x64/g" \
-      "$ROOT/packaging/tap/alcifra.rb.tpl" > "$WORK/tap/Formula/alcifra.rb"
+      "$ROOT/packaging/tap/alcifra-cli.rb.tpl" > "$WORK/tap/Formula/alcifra-cli.rb"
   sed -e "s/@@VERSION@@/$v/g" -e "s/@@SHA_OSX_ARM64@@/$a_osx_arm/g" -e "s/@@SHA_OSX_X64@@/$a_osx_x64/g" \
       -e "s/@@SHA_LINUX_X64@@/$a_linux_x64/g" \
       "$ROOT/packaging/tap/apass.rb.tpl" > "$WORK/tap/Formula/apass.rb"
@@ -270,9 +272,9 @@ render_tap() {  # $1 tag — downloads what the formulae name and writes them in
       "$ROOT/packaging/tap/alcifra-desktop.rb.tpl" > "$WORK/tap/Casks/alcifra-desktop.rb"
 }
 
-mkdir -p "$WORK/tap/Formula" "$WORK/tap/Casks"
-render_tap "$current"
 if [ -z "${TAP_PUSH_TOKEN:-}" ]; then
+  mkdir -p "$WORK/tap/Formula" "$WORK/tap/Casks"
+  render_tap "$current"
   say "::warning::TAP_PUSH_TOKEN is empty — the tap was rendered but NOT pushed (rehearsal)"
 else
 (
@@ -280,19 +282,23 @@ else
   git init -q -b main
   git remote add origin "https://x-access-token:$TAP_PUSH_TOKEN@github.com/$TAP_REPO.git"
   git fetch -q --depth 1 origin main
-  git reset -q --mixed FETCH_HEAD   # compare against what the tap carries without checking it out over ours
-  keep=""
-  for f in Formula/alcifra.rb Formula/apass.rb Casks/alcifra-desktop.rb; do
-    if git show "FETCH_HEAD:$f" 2>/dev/null | cmp -s - "$f"; then :; else keep="$keep $f"; fi
-  done
-  if [ -z "$keep" ]; then
+  # The tap's OWN tree lands FIRST, and the renders go over it. (A --mixed reset once staged the deletion of
+  # everything we do not render — the tap silently lost its README; rendering before the reset would instead
+  # revert a version bump's other files to the tap's previous contents.)
+  git reset -q --hard FETCH_HEAD
+  mkdir -p Formula Casks
+  render_tap "$current"
+  # The console tool's formula was named `alcifra` until 0.72.0; it is `alcifra-cli` now (the desktop cask keeps
+  # the product name in its own token). Remove the retired file rather than leaving a frozen copy behind.
+  rm -f Formula/alcifra.rb
+  if [ -z "$(git status --porcelain)" ]; then
     say "The tap already names ${current#v}"
   else
     git add -A
     git -c user.name="Florian Hebel" -c user.email="fhebel@users.noreply.github.com" \
         commit -q -m "alcifra ${current#v}"
     git push -q origin HEAD:main
-    say "The tap now names ${current#v} (updated:$keep)"
+    say "The tap now names ${current#v}"
   fi
 )
 fi

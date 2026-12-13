@@ -39,7 +39,7 @@ sudo apt update &amp;&amp; sudo apt install alcifra apass alcifra-desktop</code>
 
 <h2>macOS (Homebrew)</h2>
 <pre><code>brew tap HebelConsulting/alcifra
-brew install alcifra apass
+brew install alcifra-cli apass
 brew install --cask alcifra-desktop</code></pre>
 
 <h2>Signing</h2>

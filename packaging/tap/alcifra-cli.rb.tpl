@@ -1,5 +1,5 @@
-# Rendered by scripts/publish.sh from packaging/tap/alcifra.rb.tpl — edit the template, never this file.
-class Alcifra < Formula
+# Rendered by scripts/publish.sh from packaging/tap/alcifra-cli.rb.tpl — edit the template, never this file.
+class AlcifraCli < Formula
   desc "Administrative CLI for an Alcifra installation"
   homepage "https://alcifra.dev"
   # The package-manager-neutral default (everything that is not macOS runs this archive); the on_macos blocks
