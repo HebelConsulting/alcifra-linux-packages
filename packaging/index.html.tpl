@@ -39,6 +39,7 @@ sudo apt update &amp;&amp; sudo apt install alcifra apass alcifra-desktop</code>
 
 <h2>macOS (Homebrew)</h2>
 <pre><code>brew tap HebelConsulting/alcifra
+brew trust HebelConsulting/alcifra   # once per tap: Homebrew refuses a third-party tap until trusted
 brew install alcifra-cli apass
 brew install --cask alcifra-desktop</code></pre>
 
