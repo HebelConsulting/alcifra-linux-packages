@@ -1,3 +1,4 @@
 work/
 public/
 .publish-skip
+packaging/homebrew-cask/out/
