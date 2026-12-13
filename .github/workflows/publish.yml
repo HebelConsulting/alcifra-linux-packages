@@ -14,6 +14,11 @@ on:
   schedule:
     - cron: "23 */2 * * *" # every two hours; a release is served within two hours without anyone acting
   workflow_dispatch:
+    inputs:
+      force:
+        description: "Deploy even when the served versions already match (a template change needs this)"
+        required: false
+        default: "false"
 
 permissions:
   contents: read
@@ -73,6 +78,7 @@ jobs:
         env:
           GPG_KEY_FINGERPRINT: ${{ vars.GPG_KEY_FINGERPRINT }}
           TAP_PUSH_TOKEN: ${{ secrets.TAP_PUSH_TOKEN }}
+          FORCE_PUBLISH: ${{ inputs.force }}
           MIRROR: HebelConsulting/Alcifra
           TAP_REPO: HebelConsulting/homebrew-alcifra
           PAGES_URL: https://hebelconsulting.github.io/alcifra-linux-packages

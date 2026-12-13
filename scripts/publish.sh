@@ -13,7 +13,9 @@
 #   rpm/el9/x86_64/*.rpm + repodata/ (repomd.xml.asc signs the metadata: repo_gpgcheck=1)
 #   deb/pool/main/*.deb + dists/stable/ (Release, Release.gpg, InRelease)
 #   keys/alcifra-packages.asc, alcifra.repo, alcifra.list, manifest.json
-# A run that found nothing to do writes .publish-skip and exits 0; the workflow then deploys nothing.
+# A run that found nothing to do writes .publish-skip and exits 0; the workflow then deploys nothing. FORCE_PUBLISH=1
+# deploys anyway — the skip compares RELEASES, and a change to the site's own templates (the landing page) is not a
+# release yet still belongs on the site.
 set -euo pipefail
 
 : "${GPG_KEY_FINGERPRINT:?GPG_KEY_FINGERPRINT is not set}"
@@ -60,7 +62,7 @@ for tag in "${wanted[@]}"; do
   grep -qxF "$tag" <<< "$served_tags" || need_build=true
 done
 
-if ! $need_build && [ "$(tap_version)" = "${current#v}" ]; then
+if [ "${FORCE_PUBLISH:-0}" != "1" ] && ! $need_build && [ "$(tap_version)" = "${current#v}" ]; then
   say "Nothing to publish: the site serves ${wanted[*]} and the tap is at ${current#v}"
   touch "$ROOT/.publish-skip"
   exit 0
