@@ -68,7 +68,7 @@ fetch_asset() {  # $1 tag, $2 asset name — echoes the local path
   [ -f "$dir/$asset" ] \
     || curl -fsSL --retry 3 --max-time 300 "https://github.com/$MIRROR/releases/download/$tag/$asset" \
          -o "$dir/$asset" \
-    || die "$tag has no asset $asset — backfill the release first: gh workflow run distribution-publish.yml --ref $tag"
+    || die "$tag has no asset $asset — backfill the release first (in the mirror): gh workflow run distribution-publish.yml --ref main -f tag=$tag"
   printf '%s\n' "$dir/$asset"
 }
 
