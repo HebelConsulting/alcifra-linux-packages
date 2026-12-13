@@ -230,6 +230,18 @@ now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   printf '\n  ]\n}\n'
 } > "$PUBLIC/manifest.json"
 
+# The site's front door. Everything under it already worked without one (Pages answers index.html at the root
+# and 404s otherwise), but a repository URL a person may open should say what it is.
+fingerprint_display=$(printf '%s' "$GPG_KEY_FINGERPRINT" | sed 's/\(....\)/\1 /g' | sed 's/ $//')
+version_rows=""
+while IFS=$'\t' read -r v published; do
+  version_rows+="  <tr><td>${v}</td><td>${published}</td></tr>"$'\n'
+done < <(jq -r '.versions[] | [.version, .publishedAt] | @tsv' "$PUBLIC/manifest.json")
+sed -e "s|@@BASE@@|$PAGES_URL|g" \
+    -e "s|@@FINGERPRINT@@|$fingerprint_display|g" \
+    -e "s|@@VERSION_ROWS@@|$version_rows|" \
+    "$ROOT/packaging/index.html.tpl" > "$PUBLIC/index.html"
+
 # ---------------------------------------------------------------- the tap
 say "Bumping the tap"
 render_tap() {  # $1 tag — downloads what the formulae name and writes them into the tap clone
