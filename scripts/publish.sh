@@ -5,6 +5,10 @@
 # property of the build, and a failed run heals on the next tick. The workflow supplies GPG_KEY_FINGERPRINT,
 # TAP_PUSH_TOKEN, MIRROR, TAP_REPO and PAGES_URL, and imports the signing key before this script runs.
 #
+# REHEARSAL SEAMS, for running the whole thing against a local directory of assets (a rehearsal that skips a step
+# proves nothing about it): ASSET_BASE overrides where release assets are read from — a file:// URL works — and an
+# EMPTY TAP_PUSH_TOKEN skips the push (with a warning) instead of failing after the deploy.
+#
 # Tree written under public/:
 #   rpm/el9/x86_64/*.rpm + repodata/ (repomd.xml.asc signs the metadata: repo_gpgcheck=1)
 #   deb/pool/main/*.deb + dists/stable/ (Release, Release.gpg, InRelease)
@@ -16,6 +20,7 @@ set -euo pipefail
 MIRROR="${MIRROR:-HebelConsulting/Alcifra}"
 TAP_REPO="${TAP_REPO:-HebelConsulting/homebrew-alcifra}"
 PAGES_URL="${PAGES_URL:-https://hebelconsulting.github.io/alcifra-linux-packages}"
+ASSET_BASE="${ASSET_BASE:-https://github.com/$MIRROR/releases/download}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$ROOT/work"
 PUBLIC="$ROOT/public"
@@ -66,7 +71,7 @@ fetch_asset() {  # $1 tag, $2 asset name — echoes the local path
   local tag="$1" asset="$2" dir="$WORK/assets/$1"
   mkdir -p "$dir"
   [ -f "$dir/$asset" ] \
-    || curl -fsSL --retry 3 --max-time 300 "https://github.com/$MIRROR/releases/download/$tag/$asset" \
+    || curl -fsSL --retry 3 --max-time 300 "$ASSET_BASE/$tag/$asset" \
          -o "$dir/$asset" \
     || die "$tag has no asset $asset — backfill the release first (in the mirror): gh workflow run distribution-publish.yml --ref main -f tag=$tag"
   printf '%s\n' "$dir/$asset"
@@ -227,6 +232,9 @@ render_tap() {  # $1 tag — downloads what the formulae name and writes them in
 
 mkdir -p "$WORK/tap/Formula" "$WORK/tap/Casks"
 render_tap "$current"
+if [ -z "${TAP_PUSH_TOKEN:-}" ]; then
+  say "::warning::TAP_PUSH_TOKEN is empty — the tap was rendered but NOT pushed (rehearsal)"
+else
 (
   cd "$WORK/tap"
   git init -q -b main
@@ -247,5 +255,6 @@ render_tap "$current"
     say "The tap now names ${current#v} (updated:$keep)"
   fi
 )
+fi
 
 say "Published ${wanted[*]}"
