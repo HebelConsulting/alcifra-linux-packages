@@ -71,7 +71,9 @@ jobs:
             || { echo "::error::GPG_PRIVATE_KEY is not set — seal it in the CI/CD store (Alcifra/GpgPackages) and apply it to this repository."; exit 1; }
           mkdir -p ~/.gnupg
           chmod 700 ~/.gnupg
-          printf '%s' "$GPG_PRIVATE_KEY" | gpg --batch --import
+          # The CI/CD store carries a file secret base64-encoded (apass cicd apply sends it that way), so decode
+          # it back to the armoured key before importing.
+          printf '%s' "$GPG_PRIVATE_KEY" | base64 --decode | gpg --batch --import
           gpg --batch --list-secret-keys --with-colons | awk -F: '/^fpr:/{print "key " $10; exit}'
 
       - name: Publish
